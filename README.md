@@ -978,3 +978,47 @@ bottom is "everything trusted" and self-reference is the simulation itself.  Bot
 monotone operator above their respective bottoms; GL's chain is the tower's, which is why the tower and the exact
 evaluator coincide level by level.  A proof-search bot whose base theory includes the design's conventions as
 axioms would behave like the tower; whether such a prover can be built compactly for this fragment is open.
+
+## V8: an opponent payoff cap that accounts for our shortfall
+
+V8 is available in the tournament and the bounded simulation tower. It uses
+the same fair point and public lottery as V7. Let `u` and `v` be our and the
+opponent's expected gains relative to fair, each divided by that seat's payoff
+range. V8 requires `v <= 0` and `v <= rate * u`. The default rate is 1/100.
+A verified joint fair lottery earns (0, 0) in these units over the whole deal.
+
+V8 chooses its best pure or two-action reply to a readable commitment under
+these caps. An unreadable opponent gets a default checked against every pure
+opponent action. When no candidate enforces both bounds, V8 minimises the worst
+excess above the original cap first, then the worst excess above the shortfall
+cap. Small default grids are enumerated, large ones use local search.
+Identical certified commitments across public draws can use the combined grid.
+The agreed public lottery is valued as a whole. After an opponent varies
+its demand, V8 briefly re-offers the fair policy and continues if it can verify
+the opponent accepts. The standard Prisoner's Dilemma also has a delayed
+cooperation check for GreedyUDT.
+
+Run `python test_v8.py` for the regression cases and cap checks. With the
+published grids, two copies reach fair in all 72 original games. In severe
+Chicken both previously invading mutants return to (2, 2). Against a fixed
+40%-Straight commitment V8 gets -2.23 and the committer gets -0.13 on the
+20-ticket grid. With 1,740 tickets the same payoffs are -0.42103 and 1.97552.
+This fine-grid test keeps the severe-Chicken rock opening and reads opponent
+thresholds in tenths (`read_steps=10`). The cap is for stable fixed points.
+One original game, r2-1005, has commitments against which a strict shortfall
+cannot be enforced. A 50/50 column mix always earns 6 while the best row reply
+earns 7.5. The fair point is (8, 6).
+
+### Decision noise and strategy experiments
+
+`python tournament.py 40 20 --noise 0.01` runs the published game set with a 1% independent execution error per player. The default is zero. On an error each player executes a uniformly selected different action. Agents know the rate, prove statements about intended actions and evaluate the resulting expected utilities. Reported payoffs use the original units and tournament scores use the original payoff ranges. The bounded runner accepts the same optional `noise` argument.
+
+`python strategy_variants.py` runs three experiments. Add `--field` to compare the proposed Chicken response against the 21-agent field. Run `python -m unittest test_strategy_variants test_v8` for the regression tests.
+
+* **Conditional demands in Chicken.** DelayedDemand uses V8 with a first rule that plays 30% Straight if a depth-12 modal check proves the opponent always swerves. Against V8 the demander gets 1.5 and V8 gets -0.3. Each type earns 2 against a copy. The demander has higher fitness above population share 5/28 under random matching. WithdrawalAware renews its fair offer after seeing a private mix that the opponent initially plays against both it and a Straight stone, followed by a divergence between the two policies. It gets (2, 2) at depth 12, and (-0.64, -0.64) at depth 8. A genuine 30% stone still gets 1.5.
+* **Bargaining before seats are assigned.** Two SeatLottery copies choose the highest sum of seat-normalised payoffs if it strictly improves the average payoff over random seat assignment. With other agents they use V8. This improves copy payoffs averaged across seats on 19 of the 72 games. In r2-1022, for instance, (2, 6) becomes (9, 5). A player who knows it will always have the column seat has different incentives.
+* **Private security levels.** SecurityFloor checks whether a binary-action player can privately guarantee more than its proposed fair payoff on the available grid. For the zero-sum row matrix `[[3, -1], [-1, 1]]`, the two-public-draw bargaining routine falls back to (0, 0). The row player can guarantee 0.2 with 30% on the first action. Against V8 the result is (0.2, -0.2).
+
+The tournament now defaults to **six equally likely public outcomes** and ten private outcomes per seat. Use `python tournament.py 40 20 --public-outcomes 2` for the historical two-outcome setup, or e.g. `--public-outcomes 12 --private-outcomes 30` for finer public agreements and private strategies. A public size of (2^k) represents (k) fair bits. Other sizes are uniform draws too. The evaluator enumerates them directly. Both sizes are recorded in the tournament output.
+
+The Nash bargaining search compares lotteries to mixed security levels using exact rational arithmetic. In a constant-sum game whose value lies between grid points it chooses the nearest attainable payoff when the security levels determine the value. In biased pennies the row receives 0, 1/2, 1/4 and 3/8 with 2, 4, 8 and 16 public outcomes. Every multiple of three can realize 1/3 exactly. Published strategy experiments and regression fixtures still use the original draw sizes.

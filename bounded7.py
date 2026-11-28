@@ -26,6 +26,7 @@ bounded formalism in which the whole design runs as a program, and it agrees wit
 construction rather than by a separate proof search.
 """
 import sys
+from decision_noise import with_decision_noise
 from modal import Top, Bot, Var, Not, And, Or, Box
 from rmodal import RCtx, R, RAgent, RConst, expected
 
@@ -96,8 +97,9 @@ class Tower:
         base = (self.X, self.Y, 0) if role == 0 else (self.Y, self.X, 1)
         return {k[3:]: self.out(k, d) for k in self.ctx.keys(base)}
 
-def run(game, specX, specY, DX, DY, rnd):
+def run(game, specX, specY, DX, DY, rnd, noise=0):
     """Row bot specX with budget DX against column bot specY with budget DY.  Returns (policy X, policy Y, EV)."""
+    game = with_decision_noise(game, noise)
     X, Y = make(specX, "X"), make(specY, "Y")
     tw = Tower(game, X, Y, rnd)
     px, py = tw.policy(0, DX), tw.policy(1, DY)

@@ -24,11 +24,15 @@ Expected payoffs average the eventual actions over r_pub and both players' priva
 all uniform and independent.
 """
 from modal import F, Top, Bot, Var, Not, And, Or, Imp, Box, Game, Agent, fully_modalised, vars_of
+from collections import Counter
 from itertools import product
 
 class R:
     """Randomness parameters."""
-    def __init__(self, npub=10, k=1, m=20): self.npub, self.k, self.m = npub, k, m
+    def __init__(self, npub=10, k=1, m=20):
+        if any(type(n) is not int or n < 1 for n in (npub, k, m)):
+            raise ValueError("draw sizes must be positive integers")
+        self.npub, self.k, self.m = npub, k, m
     def draws(self): return list(product(range(self.npub), range(self.k), range(self.m)))
 
 class RCtx:
@@ -41,13 +45,25 @@ class RCtx:
     def keys(self, base, r_pub=None):
         """All keys of a (agent, opponent, role) base; optionally only those with this r_pub."""
         A, B, role = base
-        return [(A, B, role, p, c, f) for (p, c, f) in self.rnd.draws() if r_pub is None or p == r_pub]
+        public = range(self.rnd.npub)
+        if r_pub is not None:
+            public = (r_pub,) if r_pub in public else ()
+        return [(A, B, role, p, c, f) for p in public for c in range(self.rnd.k) for f in range(self.rnd.m)]
     def plays(self, base, policy):
         """Formula: `base` plays policy(r_pub) at every one of its keys (policy ignores private draws)."""
         return And(*[Var(k, policy(k[3])) for k in self.keys(base)])
 
 class RAgent(Agent):
     """program(g, role, base_me, base_opp, r, ctx) -> (decision list, default), r = (r_pub, r_c, r_f)."""
+    def match_spec(self, g, role, me, opp, ctx):
+        """Cache a built decision list for its match and randomness context."""
+        spec = self._cache.get((me, opp))
+        if spec is None or spec.get("_context") is not ctx:
+            spec = self.build(g, role, me, opp, ctx)
+            spec["_context"] = ctx
+            self._cache[me, opp] = spec
+        return spec
+
     def program(self, g, role, me, opp, r, ctx): raise NotImplementedError
 
 class RConst(RAgent):
@@ -68,9 +84,9 @@ class RFairBot(RAgent):
         super().__init__(name); self.target, self.fallback = target, fallback
         self._cache = {}
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._cache:
-            self._cache[(me, opp)] = Box(ctx.plays(opp, self.target[1 - role]))
-        return [(self._cache[(me, opp)], self.target[role](r[0]))], self.fallback[role]
+        if (ctx, me, opp) not in self._cache:
+            self._cache[(ctx, me, opp)] = Box(ctx.plays(opp, self.target[1 - role]))
+        return [(self._cache[(ctx, me, opp)], self.target[role](r[0]))], self.fallback[role]
 
 class RPrudentBot(RAgent):
     """RFairBot plus PA+1 proves the opponent does not play its part against the constant fallback bot."""
@@ -78,12 +94,12 @@ class RPrudentBot(RAgent):
         super().__init__(name); self.target, self.fallback = target, fallback
         self._cache = {}
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._cache:
+        if (ctx, me, opp) not in self._cache:
             db = ctx.const(self.fallback[role])
             opp_vs_db = (opp[0], db, 1 - role)
-            self._cache[(me, opp)] = And(Box(ctx.plays(opp, self.target[1 - role])),
+            self._cache[(ctx, me, opp)] = And(Box(ctx.plays(opp, self.target[1 - role])),
                                          Box(Not(ctx.plays(opp_vs_db, self.target[1 - role])), 1))
-        return [(self._cache[(me, opp)], self.target[role](r[0]))], self.fallback[role]
+        return [(self._cache[(ctx, me, opp)], self.target[role](r[0]))], self.fallback[role]
 
 def rplay(game, X, Y, ctx, N=80, trace=False):
     """X row (role 0), Y column (role 1).  Returns (row policy, col policy, stab, expected payoffs)
@@ -127,14 +143,17 @@ def rplay(game, X, Y, ctx, N=80, trace=False):
 
 def expected(game, polX, polY, rnd):
     """Expected (row, col) payoff: r_pub shared, private draws independent."""
-    tot, cnt = [0.0, 0.0], 0
+    totals = [0, 0]
     for p in range(rnd.npub):
-        xs = [polX[(p, c, f)] for c in range(rnd.k) for f in range(rnd.m)]
-        ys = [polY[(p, c, f)] for c in range(rnd.k) for f in range(rnd.m)]
-        for a in xs:
-            for b in ys:
-                u = game.U[(a, b)]; tot[0] += u[0]; tot[1] += u[1]; cnt += 1
-    return (tot[0] / cnt, tot[1] / cnt)
+        xs, ys = (Counter(policy[p, c, f] for c in range(rnd.k) for f in range(rnd.m))
+                  for policy in (polX, polY))
+        for a, nx in xs.items():
+            for b, ny in ys.items():
+                u, v = game.U[a, b]
+                totals[0] += nx * ny * u
+                totals[1] += nx * ny * v
+    draws = rnd.npub * (rnd.k * rnd.m) ** 2
+    return tuple(float(v / draws) for v in totals)
 
 def dist(game, pol, rnd, role):
     """Action distribution of a policy, marginal over everything."""

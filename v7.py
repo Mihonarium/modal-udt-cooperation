@@ -43,8 +43,7 @@ class V7(V6):
                   for _, a, b in ([best] if best else [])]
         return s
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._cache: self._cache[(me, opp)] = self.build(g, role, me, opp, ctx)
-        s = self._cache[(me, opp)]; p, c, f = r
+        s = self.match_spec(g, role, me, opp, ctx); p, c, f = r
         dl = list(s["R"]) + [(s["B"], s["myF"](p))] + list(s["L"])
         dl += [(cond, a_star if f < pm else a_ref) for _, cond, a_star, a_ref, pm in s["C"][p]]
         return dl, self.pick(s["D"][p], f)

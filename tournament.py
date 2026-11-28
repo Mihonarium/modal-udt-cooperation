@@ -3,19 +3,20 @@ bots' (bounded7.py) payoffs at every budget pair read off the same chains (bound
 
 Every agent meets every agent (itself included) in both seats of every game.  Scores per game are normalised to the
 matrix's payoff range for the seat, (ev - min U) / (max U - min U), so Chicken's -100 does not swamp the rest; the
-raw figures are kept too.  Output: tournament.json, tournament.txt.   python3 tournament.py [n_random_2x2] [n_random_3x3]
+raw figures are kept too.  Output: tournament.json, tournament.txt.   python3 tournament.py [n_random_2x2] [n_random_3x3] [--public-outcomes N] [--private-outcomes M] [--noise RATE]
 """
-import json, sys, time
+import argparse, json, time
+from decision_noise import noise_probability, with_decision_noise
 from itertools import product
 from rmodal import *
 from v5 import V5, V5R, fair_point, maxmin_val
 from v6 import V6
 from v7 import V7
+from v8 import V8
 from run import G, rand_game
 
-NR = int(sys.argv[1]) if len(sys.argv) > 1 else 20
-NR3 = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-RND = R(npub=2, k=1, m=10)
+RND = R(npub=2, k=1, m=10)  # Published benchmark, also used by the historical experiments.
+DEFAULT_PUBLIC_OUTCOMES = 6
 
 def PD(T, R_, P, S): return G(f"PD{T}/{R_}/{P}/{S}", (["C", "D"],) * 2, [[(R_, R_), (S, T)], [(T, S), (P, P)]])
 NAMED = [PD(5, 3, 1, 0), PD(3, 2, 1, 0), PD(4, 3, 2, 1), PD(10, 3, 1, 0),
@@ -71,8 +72,8 @@ class FB(RAgent):
     def __init__(self, fb, name): super().__init__(name); self.fb = fb; self._c = {}
     def program(self, g, role, me, opp, r, ctx):
         pr, pc, uv, _ = fair_point(g, ctx.rnd.npub); myF, opF = (pr, pc)[role], (pr, pc)[1 - role]
-        if (me, opp) not in self._c: self._c[(me, opp)] = Box(ctx.plays(opp, opF))
-        return [(self._c[(me, opp)], myF(r[0]))], self.fb(g, role)
+        if (ctx, me, opp) not in self._c: self._c[(ctx, me, opp)] = Box(ctx.plays(opp, opF))
+        return [(self._c[(ctx, me, opp)], myF(r[0]))], self.fb(g, role)
 
 class PB(RAgent):
     """PrudentBot aimed at the fair point: F iff Box(opp F) and, for each exploitable (a, b), Box_1(opp does not play b
@@ -83,14 +84,14 @@ class PB(RAgent):
         return self._k[a]
     def program(self, g, role, me, opp, r, ctx):
         pr, pc, uv, _ = fair_point(g, ctx.rnd.npub); myF, opF = (pr, pc)[role], (pr, pc)[1 - role]
-        if (me, opp) not in self._c:
+        if (ctx, me, opp) not in self._c:
             nA, nB = g.n(role), g.n(1 - role); probes = []
             for b in range(nB):
                 a = best_resp(g, role, b)
                 if g.u(role, a, b) > uv[role]:
                     probes.append(Box(Not(ctx.plays((opp[0], self.const(a), 1 - role), lambda p, b=b: b)), 1))
-            self._c[(me, opp)] = And(Box(ctx.plays(opp, opF)), *probes)
-        return [(self._c[(me, opp)], myF(r[0]))], mm_act(g, role)
+            self._c[(ctx, me, opp)] = And(Box(ctx.plays(opp, opF)), *probes)
+        return [(self._c[(ctx, me, opp)], myF(r[0]))], mm_act(g, role)
 
 class Punisher(RAgent):
     """'Be provably a rock or I commit': gives in (best-responds) iff PA proves the opponent plays its threat action at
@@ -98,8 +99,8 @@ class Punisher(RAgent):
     def __init__(self, name="Punisher"): super().__init__(name); self._c = {}
     def program(self, g, role, me, opp, r, ctx):
         tb = threat_act(g, 1 - role)
-        if (me, opp) not in self._c: self._c[(me, opp)] = Box(ctx.plays(opp, lambda p: tb))
-        return [(self._c[(me, opp)], best_resp(g, role, tb))], threat_act(g, role)
+        if (ctx, me, opp) not in self._c: self._c[(ctx, me, opp)] = Box(ctx.plays(opp, lambda p: tb))
+        return [(self._c[(ctx, me, opp)], best_resp(g, role, tb))], threat_act(g, role)
 
 class BestResponder(V6):
     """CDT-like reader: best-responds to a provable commitment, never gives in, maxmin otherwise.  No reciprocation."""
@@ -123,7 +124,7 @@ class V34(RAgent):
         if a not in self._k: self._k[a] = RConst(a, f"{self.name}-Ex{a}")
         return self._k[a]
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._c:
+        if (ctx, me, opp) not in self._c:
             nA, nB = g.n(role), g.n(1 - role)
             U = lambda a, b: g.u(role, a, b); V = lambda a, b: g.u(1 - role, b, a)
             mm = lambda rr: max(min(g.u(rr, x, y) for y in range(g.n(1 - rr))) for x in range(g.n(rr)))
@@ -151,8 +152,8 @@ class V34(RAgent):
                 for u, a, b in sorted(groups[grp], key=lambda c: (-c[0], c[1])):
                     if (u, a, th) in seen: continue
                     seen.add((u, a, th)); dl.append((Box(ge(a, u), th), a))
-            self._c[(me, opp)] = dl
-        return self._c[(me, opp)], mm_act(g, role)
+            self._c[(ctx, me, opp)] = dl
+        return self._c[(ctx, me, opp)], mm_act(g, role)
 
 class GreedyUDT(RAgent):
     """The repo's greedy modal UDT in the randomised evaluator: for each payoff level u from best to worst and each
@@ -160,7 +161,7 @@ class GreedyUDT(RAgent):
     for the maxmin action is trivially provable at u = maxmin, so it never gets less than its maxmin.)"""
     def __init__(self, name="GreedyUDT"): super().__init__(name); self._c = {}
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._c:
+        if (ctx, me, opp) not in self._c:
             nA, nB = g.n(role), g.n(1 - role); lst = []
             for u in sorted({g.u(role, a, b) for a in range(nA) for b in range(nB)}, reverse=True):
                 for a in range(nA):
@@ -168,10 +169,11 @@ class GreedyUDT(RAgent):
                     if not good: continue
                     body = And(*[Imp(Var(k, a), Or(*[Var(ko, b) for b in good])) for k, ko in zip(ctx.keys(me), ctx.keys(opp))])
                     lst.append((Box(body), a))
-            self._c[(me, opp)] = lst
-        return self._c[(me, opp)], mm_act(g, role)
+            self._c[(ctx, me, opp)] = lst
+        return self._c[(ctx, me, opp)], mm_act(g, role)
 
 AGENTS = {
+    "V8": lambda n="V8": V8(n),
     "V7": lambda n="V7": V7(n),
     "V7-norock": lambda n="V7-norock": V7(n, rock="never"),
     "V6": lambda n="V6": V6(n),
@@ -198,49 +200,53 @@ INF = 10 ** 9
 BUD = [0, 1, 2, 3, 4, 6, INF]          # depth budgets of the bounded bots (bounded7.py); INF = idealised
 GROUP_OF = lambda gn: "pd" if gn.startswith("PD") else {"StagHunt": "stag", "Chicken": "chicken", "Chicken-mild": "mild", "BoS": "bos", "Coord": "coord", "CoordRanked": "coord", "MatchingPennies": "pennies", "Asym": "asym"}.get(gn, "r2" if gn.startswith("r2") else "r3")
 
-def run():
+def run(n_random_2x2=20, n_random_3x3=0, noise=0, public_outcomes=DEFAULT_PUBLIC_OUTCOMES, private_outcomes=RND.m):
+    rnd = R(npub=public_outcomes, k=RND.k, m=private_outcomes)
+    settings = dict(public_outcomes=rnd.npub, private_outcomes=rnd.m)
+    rate = noise_probability(noise)
     t0 = time.time()
-    games = NAMED + [rand_game(f"r2-{s}", 2, s) for s in range(1000, 1000 + NR)] + [rand_game(f"r3-{s}", 3, s) for s in range(1000, 1000 + NR3)]
+    games = NAMED + [rand_game(f"r2-{s}", 2, s) for s in range(1000, 1000 + n_random_2x2)] + [rand_game(f"r3-{s}", 3, s) for s in range(1000, 1000 + n_random_3x3)]
     names = list(AGENTS); n = len(names); ix = {nm: i for i, nm in enumerate(names)}
     results = {}   # game -> row agent -> col agent -> (ev_row, ev_col)      (idealised = budget INF)
     stabs = {}     # game -> row agent -> col agent -> (pair stabilisation level, row's own, col's own)
     # bounded: per game group, per (row budget, col budget): normalised payoff of row agent i at budget Dx against
     # col agent j at budget Dy, summed over the group's games and both seats (divided by counts at the end)
     bud = {}; budn = {}
-    for gi, g in enumerate(games):
-        ctx = RCtx(g, RND); results[g.name] = {}; stabs[g.name] = {}
-        lo = (min(u[0] for u in g.U.values()), min(u[1] for u in g.U.values())); hi = (max(u[0] for u in g.U.values()), max(u[1] for u in g.U.values()))
+    for gi, base in enumerate(games):
+        g = with_decision_noise(base, rate)
+        name = base.name
+        ctx = RCtx(g, rnd); results[name] = {}; stabs[name] = {}
+        lo = (min(u[0] for u in base.U.values()), min(u[1] for u in base.U.values())); hi = (max(u[0] for u in base.U.values()), max(u[1] for u in base.U.values()))
         rngs = ((hi[0] - lo[0]) or 1.0, (hi[1] - lo[1]) or 1.0)
-        grp = GROUP_OF(g.name)
+        grp = GROUP_OF(name)
         if grp not in bud:
             bud[grp] = {f"{a},{b}": [[0.0] * n for _ in range(n)] for a in BUD for b in BUD}; budn[grp] = 0
         budn[grp] += 1
         for xn in names:
-            results[g.name][xn] = {}; stabs[g.name][xn] = {}
+            results[name][xn] = {}; stabs[name][xn] = {}
             for yn in names:
                 X = AGENTS[xn](xn + "#r"); Y = AGENTS[yn](yn + "#c")
                 seq, s = rplay(g, X, Y, ctx, N=60, trace=True)
-                ev = expected(g, seq[-1][0], seq[-1][1], RND); results[g.name][xn][yn] = ev
+                ev = expected(g, seq[-1][0], seq[-1][1], rnd); results[name][xn][yn] = ev
                 sx = next(i for i in range(len(seq)) if all(seq[j][0] == seq[-1][0] for j in range(i, len(seq))))
                 sy = next(i for i in range(len(seq)) if all(seq[j][1] == seq[-1][1] for j in range(i, len(seq))))
-                stabs[g.name][xn][yn] = (s, sx, sy)
+                stabs[name][xn][yn] = (s, sx, sy)
                 pol = {D: (seq[min(D, len(seq) - 1)][0], seq[min(D, len(seq) - 1)][1]) for D in BUD}
                 for Dx in BUD:
                     for Dy in BUD:
-                        e = expected(g, pol[Dx][0], pol[Dy][1], RND)
+                        e = expected(g, pol[Dx][0], pol[Dy][1], rnd)
                         bud[grp][f"{Dx},{Dy}"][ix[xn]][ix[yn]] += (e[0] - lo[0]) / rngs[0]     # row seat
                         bud[grp][f"{Dy},{Dx}"][ix[yn]][ix[xn]] += (e[1] - lo[1]) / rngs[1]     # column seat
-        print(f"[{gi+1}/{len(games)}] {g.name} done  {time.time()-t0:.0f}s", flush=True)
-        json.dump(dict(games=[g.name for g in games[:gi+1]], results=results, stabs=stabs), open("tournament.json", "w"))
+        print(f"[{gi+1}/{len(games)}] {name} done  {time.time()-t0:.0f}s", flush=True)
+        json.dump(dict(**settings, noise=str(rate), games=[g.name for g in games[:gi+1]], results=results, stabs=stabs), open("tournament.json", "w"))
     for grp in bud:
         for k in bud[grp]:
             bud[grp][k] = [[round(v / (2 * budn[grp]), 4) for v in row] for row in bud[grp][k]]
-    json.dump(dict(names=names, budgets=[("inf" if D == INF else D) for D in BUD], groups={grp: budn[grp] for grp in bud},
+    json.dump(dict(**settings, noise=str(rate), names=names, budgets=[("inf" if D == INF else D) for D in BUD], groups={grp: budn[grp] for grp in bud},
                    matrices={grp: {k.replace(str(INF), "inf"): m for k, m in bud[grp].items()} for grp in bud}), open("bounded_tournament.json", "w"))
     # scoring
     lo = {g.name: (min(u[0] for u in g.U.values()), min(u[1] for u in g.U.values())) for g in games}
     hi = {g.name: (max(u[0] for u in g.U.values()), max(u[1] for u in g.U.values())) for g in games}
-    fair = {g.name: fair_point(g, RND.npub)[2] for g in games}
     score = {n: [] for n in names}; raw = {n: [] for n in names}; atfair = {n: 0 for n in names}; cells = 0
     pergame = {g.name: {} for g in games}
     for g in games:
@@ -260,9 +266,12 @@ def run():
         order = sorted(names, key=lambda n: -pergame[gn][n])
         for i, n in enumerate(order): ranks[n].append(i + 1)
     board = sorted(names, key=lambda n: -sum(score[n]) / len(score[n]))
-    lines = [f"Round-robin, {len(games)} games ({len(NAMED)} named + {NR} random 2x2 + {NR3} random 3x3), {len(names)} agents, both seats, self-play included.",
+    lines = [f"Round-robin, {len(games)} games ({len(NAMED)} named + {n_random_2x2} random 2x2 + {n_random_3x3} random 3x3), {len(names)} agents, both seats, self-play included.",
              "Score = payoff normalised to the matrix's range for the seat, averaged over opponents and seats, then over games.", "",
              f"{'agent':14s} {'score':>6s} {'avg rank':>9s} {'named':>6s} {'random':>7s}   per named game: " + " ".join(f"{g.name[:7]:>7s}" for g in NAMED)]
+    lines.insert(1, f"Uniform draws: {rnd.npub} shared public outcomes and {rnd.m} private outcomes per seat.")
+    if rate:
+        lines.insert(1, f"Independent execution error per seat: {rate}. Scores use the original matrix ranges.")
     for n in board:
         named = [pergame[g.name][n] for g in NAMED]; rnd_ = [pergame[g.name][n] for g in games[len(NAMED):]]
         lines.append(f"{n:14s} {sum(score[n])/len(score[n]):6.3f} {sum(ranks[n])/len(ranks[n]):9.2f} {sum(named)/len(named):6.3f} {(sum(rnd_)/len(rnd_) if rnd_ else 0):7.3f}   " + " ".join(f"{v:7.3f}" for v in named))
@@ -272,8 +281,20 @@ def run():
         for xn in names:
             lines.append(f"{xn:14s}" + "".join(f"{(results[gn][xn][yn][0] if results[gn][xn][yn][0] is not None else float('nan')):10.2f}" for yn in names))
     out = "\n".join(lines); print(out); open("tournament.txt", "w").write(out + "\n")
-    json.dump(dict(games=[g.name for g in games], results=results, stabs=stabs, pergame=pergame, board=board), open("tournament.json", "w"))
+    json.dump(dict(**settings, noise=str(rate), games=[g.name for g in games], results=results, stabs=stabs, pergame=pergame, board=board), open("tournament.json", "w"))
     print(f"{time.time()-t0:.0f}s")
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description="Run the modal round robin.")
+    parser.add_argument("n_random_2x2", nargs="?", type=int, default=20)
+    parser.add_argument("n_random_3x3", nargs="?", type=int, default=0)
+    parser.add_argument("--public-outcomes", type=int, default=DEFAULT_PUBLIC_OUTCOMES, metavar="N",
+                        help="number of equally likely shared draws (default 6, published benchmark 2)")
+    parser.add_argument("--private-outcomes", type=int, default=RND.m, metavar="M",
+                        help="number of equally likely fine private draws per player (default 10)")
+    parser.add_argument("--noise", type=noise_probability, default=0, metavar="RATE",
+                        help="independent execution error per player, e.g. 0.01 or 1/100 (default 0)")
+    args = parser.parse_args()
+    if min(args.public_outcomes, args.private_outcomes) < 1:
+        parser.error("draw sizes must be positive integers")
+    run(**vars(args))

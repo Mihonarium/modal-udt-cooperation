@@ -32,7 +32,7 @@
       gives in to its fallback.
 """
 from rmodal import *
-from v5 import fair_point, maxmin_val, KMAX
+from v5 import exact_fair_point, fair_point, maxmin_val, KMAX
 
 class V6(RAgent):
     def __init__(self, name="V6", fair=None, kmax=KMAX, read="threshold", rock="auto"):
@@ -42,8 +42,10 @@ class V6(RAgent):
         if a not in self._consts: self._consts[a] = RConst(a, f"{self.name}-Rock{a}")
         return self._consts[a]
     def fairpoint(self, g, ctx):
-        if g.name not in self._fp: self._fp[g.name] = (self.fair or fair_point)(g, ctx.rnd.npub)
-        return self._fp[g.name]
+        key = g, ctx.rnd.npub
+        if key not in self._fp:
+            self._fp[key] = (self.fair or exact_fair_point)(*key)
+        return self._fp[key]
     def policies(self, nB, rnd):
         if rnd.k == 1:
             forms = [(x, x, rnd.m) for x in range(nB)]
@@ -78,7 +80,7 @@ class V6(RAgent):
         return a_star, a_ref, max(i for i in range(rnd.m + 1) if i / rnd.m < thr)
     _dm = {}
     def default_mix(self, g, role, myF_p, opF_p, rnd):
-        ck = (g.name, role, myF_p, opF_p, rnd.m, self.fair)
+        ck = (g, role, myF_p, opF_p, rnd.npub, rnd.m, self.fair)
         if ck not in V6._dm: V6._dm[ck] = self._default_mix(g, role, myF_p, opF_p, rnd)
         return V6._dm[ck]
     def _default_mix(self, g, role, myF_p, opF_p, rnd):
@@ -212,8 +214,7 @@ class V6(RAgent):
             if f < acc: return a
         return len(d) - 1
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._cache: self._cache[(me, opp)] = self.build(g, role, me, opp, ctx)
-        s = self._cache[(me, opp)]; p, c, f = r
+        s = self.match_spec(g, role, me, opp, ctx); p, c, f = r
         dl = list(s["R"]) + [(s["B"], s["myF"](p))]
         dl += [(cond, a_star if f < pm else a_ref) for _, cond, a_star, a_ref, pm in s["C"][p]]
         return dl, self.pick(s["D"][p], f)

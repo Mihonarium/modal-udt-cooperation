@@ -36,6 +36,10 @@ a few levels (another V5 reading me, say) is read at a higher stratum; checks ar
 by stratum.  Tier C can take the agent below its own maxmin (it accepts a small probability of the
 refused outcome, as the paper intends); tiers A, B, D cannot.
 """
+from fractions import Fraction
+from functools import lru_cache
+from math import lcm
+
 from rmodal import *
 
 KMAX = 6
@@ -44,23 +48,22 @@ def maxmin_val(g, role):
     """Pure-strategy maxmin."""
     return max(min(g.u(role, a, b) for b in range(g.n(1 - role))) for a in range(g.n(role)))
 
-def maxmin_mixed(g, role, cap=5):
+def _exact_maxmin(g, role, cap=5):
     """Mixed-strategy maxmin (the security level): max over mixes x of min over b of sum_a x_a U(a, b).  Exact, by
     enumerating the vertices of the LP: a support S of my actions and an equalised set T of opponent actions with
     |S| = |T|, solved in rationals; pure actions are the |S| = 1 case.  Falls back to the pure maxmin above the cap
     (the Ultimatum, where the two coincide anyway).  A player can guarantee this by private mixing, so the fair
     point's disagreement payoff must be at least this: a 'fair' payoff below it is not fair and cannot be enforced."""
-    from fractions import Fraction as Fr
     from itertools import combinations
     nA, nB = g.n(role), g.n(1 - role)
-    U = [[Fr(g.u(role, a, b)) for b in range(nB)] for a in range(nA)]
+    U = [[Fraction(str(g.u(role, a, b))) for b in range(nB)] for a in range(nA)]
     best = max(min(U[a]) for a in range(nA))
-    if nA > cap or nB > cap: return float(best)
+    if nA > cap or nB > cap: return best
     for k in range(2, min(nA, nB) + 1):
         for S in combinations(range(nA), k):
             for T in combinations(range(nB), k):
                 # unknowns x_S (k) and v: sum_a x_a U(a,b) - v = 0 for b in T; sum_a x_a = 1
-                M = [[U[a][b] for a in S] + [Fr(-1), Fr(0)] for b in T] + [[Fr(1)] * k + [Fr(0), Fr(1)]]
+                M = [[U[a][b] for a in S] + [Fraction(-1), Fraction(0)] for b in T] + [[Fraction(1)] * k + [Fraction(0), Fraction(1)]]
                 n = k + 1; ok = True
                 for col in range(n):
                     piv = next((r for r in range(col, n) if M[r][col] != 0), None)
@@ -73,40 +76,76 @@ def maxmin_mixed(g, role, cap=5):
                 x = [M[i][n] for i in range(k)]; v = M[k][n]
                 if any(xi < 0 for xi in x): continue
                 if all(sum(x[i] * U[S[i]][b] for i in range(k)) >= v for b in range(nB) if b not in T) and v > best: best = v
-    return float(best)
+    return best
 
-def fair_point(g, npub, disagreement=None):
-    """Discretised Nash bargaining solution.  Returns (policy_row, policy_col, (uF_row, uF_col), desc);
-    policies map r_pub -> action.  Mix of two pure outcomes o1 (weight w/npub) and o2.  Disagreement point: the
-    mixed-strategy security levels; if no two-outcome mix on the grid gives both players at least theirs, the pure
-    maxmin values (the pure maxmin pair is always feasible)."""
+def maxmin_mixed(g, role, cap=5):
+    value = _exact_maxmin(g, role, cap)
+    return value if isinstance(g.u(role, 0, 0), Fraction) else float(value)
+
+
+def exact_fair_point(g, npub, disagreement=None):
+    """Select a two-outcome public lottery using exact feasibility and Nash scores."""
+    if type(npub) is not int or npub < 1:
+        raise ValueError("public draw size must be a positive integer")
     if disagreement is None:
-        try: return fair_point(g, npub, (maxmin_mixed(g, 0), maxmin_mixed(g, 1)))
-        except AssertionError: return fair_point(g, npub, (maxmin_val(g, 0), maxmin_val(g, 1)))
-    outs = list(g.U)
-    d = disagreement
+        return _default_fair_point(g, npub, tuple((o, *pair) for o, pair in g.U.items()))
+    return _grid_deal(g, npub, disagreement)
+
+
+def _grid_deal(g, npub, disagreement, nearest=False):
+    floors = tuple(Fraction(str(v)) for v in disagreement)
+    pay = {o: tuple(Fraction(str(v)) for v in pair) for o, pair in g.U.items()}
+
+    # Work in integer units of 1/(scale*npub), including security floors.
+    scale = lcm(*(v.denominator for pair in pay.values() for v in pair),
+                *(v.denominator for v in floors))
+    units = {o: tuple(int(v * scale) for v in pair) for o, pair in pay.items()}
+    d0, d1 = (int(v * scale) * npub for v in floors)
+    dev = {(i, j): max(units[a, j][0] for a in range(g.n(0))) +
+                   max(units[i, b][1] for b in range(g.n(1))) for i, j in units}
     best = None
-    for o1 in outs:
-        for o2 in outs:
-            for w in range(npub + 1):
-                if o1 == o2 and w != npub: continue
-                lam = w / npub
-                u = lam * g.U[o1][0] + (1 - lam) * g.U[o2][0]
-                v = lam * g.U[o1][1] + (1 - lam) * g.U[o2][1]
-                if u < d[0] or v < d[1]: continue
-                # ties among payoff-equal outcomes: prefer the pure outcome, then actions that leave the other
-                # player the least to gain by deviating (in the Ultimatum normal form this picks the
-                # "accept iff offer >= 5" threshold over "accept everything", which pays the same at the fair point)
-                dev = lambda o: (max(g.U[(i, o[1])][0] for i in range(g.n(0))) + max(g.U[(o[0], j)][1] for j in range(g.n(1))))
-                score = ((u - d[0]) * (v - d[1]), u + v, o1 == o2, -abs(2 * w - npub), -(dev(o1) + dev(o2)),
-                         -outs.index(o1), -outs.index(o2))
-                if best is None or score > best[0]: best = (score, o1, o2, w, (u, v))
-    assert best is not None  # the maxmin pair itself is always feasible
+    for i, (o1, (u1, v1)) in enumerate(units.items()):
+        for j, (o2, (u2, v2)) in enumerate(units.items()):
+            weights = (npub,) if o1 == o2 else range(npub + 1)
+            for w in weights:
+                u = w * u1 + (npub - w) * u2
+                v = w * v1 + (npub - w) * v2
+                shortfall = max(0, d0 - u, d1 - v)
+                if shortfall and not nearest: continue
+                score = (-shortfall, (u - d0) * (v - d1), u + v, o1 == o2, -abs(2 * w - npub),
+                         -(dev[o1] + dev[o2]), -i, -j)
+                if best is None or score > best[0]:
+                    best = score, o1, o2, w, (Fraction(u, scale * npub), Fraction(v, scale * npub))
+    if best is None:
+        raise AssertionError("no public lottery meets both disagreement payoffs")
     _, o1, o2, w, uv = best
     pr = lambda p: o1[0] if p < w else o2[0]
     pc = lambda p: o1[1] if p < w else o2[1]
     desc = f"{o1}" if w == npub else (f"{o2}" if w == 0 else f"{w}/{npub} {o1} + {npub-w}/{npub} {o2}")
     return pr, pc, uv, desc
+
+
+@lru_cache(maxsize=512)
+def _default_fair_point(g, npub, _payoff_snapshot):
+    # Game matrices are mutable; the snapshot also keys the memoised result.
+    floors = _exact_maxmin(g, 0), _exact_maxmin(g, 1)
+    # In a constant-sum game these security levels pin down one division.
+    # On grids which cannot hit it, minimise the largest security shortfall.
+    if constant_sum(g):
+        return _grid_deal(g, npub, floors, nearest=True)
+    try:
+        return _grid_deal(g, npub, floors)
+    except AssertionError:
+        return _grid_deal(g, npub, (maxmin_val(g, 0), maxmin_val(g, 1)))
+
+
+def fair_point(g, npub, disagreement=None):
+    """Public bargaining result; preserve float payoffs for ordinary game reports."""
+    pr, pc, uv, desc = exact_fair_point(g, npub, disagreement)
+    if not isinstance(g.U[0, 0][0], Fraction):
+        uv = tuple(map(float, uv))
+    return pr, pc, uv, desc
+
 
 class V5(RAgent):
     def __init__(self, name="V5", tiers=("A", "B", "C"), fair=None, kmax=KMAX, read="threshold", patience=0):
@@ -117,9 +156,10 @@ class V5(RAgent):
         if a not in self._consts: self._consts[a] = RConst(a, f"{self.name}-Ex{a}")
         return self._consts[a]
     def fairpoint(self, g, ctx):
-        if g.name not in self._fp:
-            self._fp[g.name] = (self.fair or fair_point)(g, ctx.rnd.npub)
-        return self._fp[g.name]
+        key = g, ctx.rnd.npub
+        if key not in self._fp:
+            self._fp[key] = (self.fair or exact_fair_point)(*key)
+        return self._fp[key]
     def policies(self, nB, rnd):
         """Opponent policies read in tier C, each as a function (r_c, r_f) -> action."""
         if rnd.k == 1:
@@ -182,8 +222,7 @@ class V5(RAgent):
         mmact = max(range(nA), key=lambda a: (min(U(a, b) for b in range(nB)), a == myF(0), -a))
         return dict(A=A, B=B, C=C, myF=myF, uF=uF, vF=vF, maxmin=mmact)
     def program(self, g, role, me, opp, r, ctx):
-        if (me, opp) not in self._cache: self._cache[(me, opp)] = self.build(g, role, me, opp, ctx)
-        s = self._cache[(me, opp)]; p, c, f = r
+        s = self.match_spec(g, role, me, opp, ctx); p, c, f = r
         dl = []
         if "A" in self.tiers: dl += [(cond, a) for _, _, cond, a in s["A"]]
         if "B" in self.tiers: dl.append((s["B"], s["myF"](p)))
